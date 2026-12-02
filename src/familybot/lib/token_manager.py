@@ -1,84 +1,94 @@
-# In src/familybot/lib/token_manager.py
+"""Read the stored Steam webapi_token and its expiry from disk.
+
+The token files are written by ``familybot.lib.token_service``. Both modules must resolve
+the same directory, otherwise the plugin saves a fresh token that the rest of the bot never
+reads. ``token_save_path`` from config.yml is therefore honoured here too, using the same
+resolution rule as ``token_service.resolve_token_save_dir``.
+"""
 
 import logging
-import os
-from datetime import datetime
+from datetime import UTC, datetime
+from pathlib import Path
 
-from familybot.config import PROJECT_ROOT  # Import PROJECT_ROOT
+from familybot.config import PROJECT_ROOT, TOKEN_SAVE_PATH
 
 # Setup logging for this specific module
 logger = logging.getLogger(__name__)
 if not logger.handlers:
-    logging.basicConfig(
-        level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s"
-    )
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
 
-# Define paths for token files at the project root 'tokens' directory
-TOKEN_SAVE_DIR = os.path.join(PROJECT_ROOT, "tokens")
-TOKEN_FILE_PATH = os.path.join(TOKEN_SAVE_DIR, "token")
-TOKEN_EXP_FILE_PATH = os.path.join(TOKEN_SAVE_DIR, "token_exp")
+# Resolve the configured token directory the same way token_service does: absolute paths are
+# used as-is, relative ones are anchored at the project root.
+_configured_token_dir = Path(TOKEN_SAVE_PATH) if TOKEN_SAVE_PATH else Path("tokens")
+TOKEN_SAVE_DIR = (
+    _configured_token_dir
+    if _configured_token_dir.is_absolute()
+    else Path(PROJECT_ROOT) / _configured_token_dir
+)
+TOKEN_FILE_PATH = TOKEN_SAVE_DIR / "token"
+TOKEN_EXP_FILE_PATH = TOKEN_SAVE_DIR / "token_exp"
 
-# Ensure the 'tokens' directory exists when the module is loaded
+# Ensure the token directory exists when the module is loaded
 try:
-    os.makedirs(TOKEN_SAVE_DIR, exist_ok=True)
-    logger.info(f"Ensured token directory exists: {TOKEN_SAVE_DIR}")
-except Exception as e:
-    logger.critical(f"Failed to create token directory {TOKEN_SAVE_DIR}: {e}")
+    TOKEN_SAVE_DIR.mkdir(parents=True, exist_ok=True)
+    logger.info("Ensured token directory exists: %s", TOKEN_SAVE_DIR)
+except OSError as e:
+    logger.critical("Failed to create token directory %s: %s", TOKEN_SAVE_DIR, e)
     # In a real application, you might want to raise an error or exit here.
 
 
 def check_token_exp() -> bool:
-    """Checks if the webapi_token is expired."""
+    """Check whether the stored webapi_token is still unexpired."""
     try:
-        with open(TOKEN_EXP_FILE_PATH) as token_exp_file:
-            token_exp_str = token_exp_file.readline().strip()
-            if not token_exp_str:
-                logger.warning(
-                    f"Token expiration file {TOKEN_EXP_FILE_PATH} is empty. Assuming expired."
-                )
-                return False
-            token_exp_timestamp = int(token_exp_str)
-
-        now_timestamp = int(datetime.now().timestamp())
-        is_expired = now_timestamp > token_exp_timestamp
-        if is_expired:
-            logger.info("webapi_token is expired.")
-        else:
-            logger.debug(
-                f"webapi_token is valid. Expires at {datetime.fromtimestamp(token_exp_timestamp)}"
+        token_exp_str = TOKEN_EXP_FILE_PATH.read_text(encoding="utf-8").strip()
+        if not token_exp_str:
+            logger.warning(
+                "Token expiration file %s is empty. Assuming expired.", TOKEN_EXP_FILE_PATH
             )
-        return not is_expired
+            return False
+        token_exp_timestamp = int(token_exp_str)
     except FileNotFoundError:
         logger.warning(
-            f"Token expiration file not found at {TOKEN_EXP_FILE_PATH}. Assuming expired."
+            "Token expiration file not found at %s. Assuming expired.", TOKEN_EXP_FILE_PATH
         )
         return False
     except ValueError as e:
         logger.error(
-            f"Invalid timestamp in {TOKEN_EXP_FILE_PATH}: '{token_exp_str}'. Error: {e}. Assuming expired."
+            "Invalid timestamp in %s: '%s'. Error: %s. Assuming expired.",
+            TOKEN_EXP_FILE_PATH,
+            token_exp_str,
+            e,
         )
         return False
-    except Exception as e:
+    except OSError as e:
         logger.error(
-            f"Error checking token expiration from {TOKEN_EXP_FILE_PATH}: {e}. Assuming expired."
+            "Error checking token expiration from %s: %s. Assuming expired.", TOKEN_EXP_FILE_PATH, e
         )
         return False
+
+    now_timestamp = int(datetime.now(tz=UTC).timestamp())
+    if now_timestamp > token_exp_timestamp:
+        logger.info("webapi_token is expired.")
+        return False
+
+    logger.debug(
+        "webapi_token is valid. Expires at %s",
+        datetime.fromtimestamp(token_exp_timestamp, tz=UTC),
+    )
+    return True
 
 
 def get_token() -> str:
-    """Retrieves the webapi_token from file."""
+    """Return the stored webapi_token, or an empty string when it is unavailable."""
     try:
-        with open(TOKEN_FILE_PATH) as token_file:
-            token = token_file.readline().strip()
-            logger.debug(f"Loaded webapi_token (length {len(token)}).")
-            return token
+        token = TOKEN_FILE_PATH.read_text(encoding="utf-8").splitlines()[0].strip()
+        logger.debug("Loaded webapi_token (length %s).", len(token))
+        return token
     except FileNotFoundError:
-        logger.warning(
-            f"Token file not found at {TOKEN_FILE_PATH}. Returning empty token."
-        )
+        logger.warning("Token file not found at %s. Returning empty token.", TOKEN_FILE_PATH)
         return ""
-    except Exception as e:
-        logger.error(f"Error reading token from {TOKEN_FILE_PATH}: {e}.")
+    except (OSError, IndexError) as e:
+        logger.error("Error reading token from %s: %s.", TOKEN_FILE_PATH, e)
         return ""
 
 

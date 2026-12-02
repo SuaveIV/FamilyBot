@@ -43,6 +43,12 @@
 
 ### Fixed
 
+- **Steam Token Renewal**:
+    - Restored `token_sender`: Steam's December 2026 store change moved the `webapi_token` out of the `pointssummary/ajaxgetasyncconfig` response body and into a `steamLoginSecure` cookie set by the new `/login/settoken` redirect hop. Renewal now extracts the JWT from that cookie, keeping the page-body regex as a legacy fallback. See `doc/STEAM_TOKEN_HANDOFF_CHANGE.md`.
+    - Applied the same cookie-first extraction to the Camoufox fallback so it no longer depends on page scraping.
+    - Scoped the "session expired" error to Steam's explicit `{"success":1,"data":[]}` payload instead of reporting it whenever the token was missing.
+    - `token_manager` now honours `token_save_path` from `config.yml` instead of hard-coding `tokens/`, so the reader and the writer cannot resolve different directories.
+    - Added `tests/test_token_service.py`, which imitates the new redirect chain locally and covers both the cookie and legacy body paths.
 - **Scripts**:
     - Resolved `justfile` script path and error handling issues.
 - **Core Functionality**:
