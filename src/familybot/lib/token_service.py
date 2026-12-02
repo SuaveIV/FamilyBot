@@ -13,11 +13,14 @@ import json
 import re
 import sqlite3
 import uuid
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
 
 import aiohttp
+from aiohttp.abc import AbstractCookieJar
 from yarl import URL
 
 from familybot.config import (
@@ -37,13 +40,123 @@ except ImportError:
 
 logger = get_logger("token_service")
 
-# Regex to extract webapi_token from Steam page/JSON responses
+# Regex to extract webapi_token from Steam page/JSON responses.
+# Kept as a fallback: Steam stopped embedding the token in the page body in
+# December 2026 (see STEAM_LOGIN_COOKIE below).
 TOKEN_PATTERN = re.compile(r'"webapi_token"\s*:\s*"([^"]+)"')
 STEAM_REFRESH_ENDPOINT = (
     "https://login.steampowered.com/jwt/refresh?"
     "redir=https%3A%2F%2Fstore.steampowered.com%2Fpointssummary%2Fajaxgetasyncconfig"
 )
 STORE_POINTS_URL = "https://store.steampowered.com/pointssummary/ajaxgetasyncconfig"
+
+# Steam changed the store token hand-off in December 2026. `/jwt/refresh` no
+# longer redirects straight to `redir` with a body of
+# `{"success":1,"data":{"webapi_token":"..."}}`. It now redirects through
+# `https://store.steampowered.com/login/settoken?steamID=...&nonce=...&redir=...&auth=...&ipauth=...`
+# which delivers the token as a `steamLoginSecure` cookie. The destination page
+# (the points summary JSON, or the storefront when the session is stale) no
+# longer contains `webapi_token` at all, which is why the regex-only extraction
+# broke.
+#
+# The cookie value is URL-encoded and shaped `<steamid64>||<jwt>`. The JWT is
+# the same `web:store` audience token that used to be published in the body, so
+# it is a drop-in replacement for the stored `webapi_token`.
+STEAM_LOGIN_COOKIE = "steamLoginSecure"
+
+# Endpoints that can answer with a `steamLoginSecure` cookie for this account.
+# The storefront host is the one that actually sets it during the redirect chain.
+_COOKIE_SCOPE_URLS: tuple[URL, ...] = (
+    URL("https://store.steampowered.com/"),
+    URL("https://login.steampowered.com/"),
+)
+
+
+def extract_token_from_login_cookie(cookie_value: str | None) -> str | None:
+    """Pull the webapi_token JWT out of a `steamLoginSecure` cookie value.
+
+    Args:
+        cookie_value: Raw (possibly URL-encoded) cookie value, shaped
+            `<steamid64>||<jwt>`.
+
+    Returns:
+        The JWT usable as a webapi_token, or None if the value is unusable.
+
+    """
+    if not cookie_value:
+        return None
+
+    decoded = unquote(cookie_value).strip()
+    token = decoded.split("||", 1)[1] if "||" in decoded else decoded
+    token = token.strip()
+    if not token:
+        return None
+
+    # A real webapi_token is a JWT with at least a header and a payload.
+    if len(token.split(".")) < 2:
+        return None
+    return token
+
+
+def _login_cookie_from_jar(jar: AbstractCookieJar) -> str | None:
+    """Return the `steamLoginSecure` value currently held for the Steam hosts."""
+    for scope_url in _COOKIE_SCOPE_URLS:
+        try:
+            cookies = jar.filter_cookies(scope_url)
+        except (ValueError, AttributeError):  # pragma: no cover - defensive
+            continue
+        morsel = cookies.get(STEAM_LOGIN_COOKIE)
+        if morsel is not None and morsel.value:
+            return str(morsel.value)
+    return None
+
+
+def _login_cookie_from_browser_cookies(cookies: Any) -> str | None:
+    """Return `steamLoginSecure` from a Playwright/Camoufox `context.cookies()` list."""
+    if not isinstance(cookies, list):
+        return None
+    for cookie in cookies:
+        if not isinstance(cookie, dict):
+            continue
+        if cookie.get("name") != STEAM_LOGIN_COOKIE:
+            continue
+        value = cookie.get("value")
+        if value:
+            return str(value)
+    return None
+
+
+async def read_browser_context_cookies(context: Any) -> list[Any]:
+    """Read cookies from a Camoufox context, tolerating a bare Browser handle.
+
+    ``AsyncCamoufox`` is typed as ``Browser | BrowserContext``, but only a
+    BrowserContext exposes ``cookies()``. The plugin always launches with
+    ``persistent_context=True`` when a profile exists, so this normally returns
+    a real list; the empty result just means the caller falls back to parsing
+    the page body.
+
+    Args:
+        context: The value yielded by ``AsyncCamoufox``.
+
+    Returns:
+        The cookie list, or an empty list when unavailable.
+
+    """
+    getter: Callable[[], Awaitable[Any]] | None = getattr(context, "cookies", None)
+    if getter is None:
+        return []
+    try:
+        cookies = await getter()
+    except Exception as e:  # pylint: disable=broad-exception-caught
+        # A cookie read failure must not abort the page-body fallback.
+        logger.debug("Could not read browser cookies: %s", e)
+        return []
+    return cookies if isinstance(cookies, list) else []
+
+
+def _looks_like_expired_session(text: str) -> bool:
+    """Detect Steam's explicit "no data for you" payloads."""
+    return '{"success":1,"data":[]}' in text or (len(text) < 200 and '"success":1' in text)
 
 
 def resolve_token_save_dir(token_dir: Path | str | None = None) -> Path:
@@ -221,18 +334,25 @@ async def refresh_webapi_token_http(
             resp.raise_for_status()
             text = await resp.text()
 
-        if '{"success":1,"data":[]}' in text or (len(text) < 200 and '"success":1' in text):
-            msg = "Steam returned empty data response. Session expired or refresh token invalid."
-            raise ValueError(msg)
+        # Steam's current flow returns the token in the `steamLoginSecure`
+        # cookie set by the `/login/settoken` hop. The page body is only a
+        # fallback for the older behaviour.
+        cookie_token = extract_token_from_login_cookie(_login_cookie_from_jar(sess.cookie_jar))
 
-        match = TOKEN_PATTERN.search(text)
-        if not match:
-            msg = "Could not find 'webapi_token' in Steam response."
-            raise ValueError(msg)
+        body_match = TOKEN_PATTERN.search(text)
+        body_token = body_match.group(1).strip() if body_match else ""
 
-        extracted = match.group(1).strip()
+        extracted = cookie_token or body_token
         if not extracted:
-            msg = "Extracted webapi_token is empty."
+            if _looks_like_expired_session(text):
+                msg = (
+                    "Steam returned empty data response. Session expired or refresh token invalid."
+                )
+            else:
+                msg = (
+                    "Could not find 'webapi_token' in Steam response, nor a usable "
+                    f"'{STEAM_LOGIN_COOKIE}' cookie."
+                )
             raise ValueError(msg)
 
         effective_refresh = refresh_token
@@ -288,9 +408,17 @@ async def refresh_webapi_token_browser(
             await page.wait_for_load_state("networkidle")
             content = await page.content()
 
-            if '{"success":1,"data":[]}' in content or (
-                len(content) < 200 and '"success":1' in content
-            ):
+            # Preferred path: the token lives in the `steamLoginSecure` cookie
+            # that the store sets during the login/token hand-off.
+            context_cookies = await read_browser_context_cookies(context)
+
+            cookie_value = _login_cookie_from_browser_cookies(context_cookies)
+            cookie_token = extract_token_from_login_cookie(cookie_value)
+            if cookie_token:
+                logger.info("Extracted Steam token from %s cookie", STEAM_LOGIN_COOKIE)
+                return cookie_token
+
+            if _looks_like_expired_session(content):
                 msg = (
                     "Steam returned empty data response in browser. "
                     "Session expired. Run setup_browser.py."
@@ -308,7 +436,10 @@ async def refresh_webapi_token_browser(
 
             match = TOKEN_PATTERN.search(content)
             if not match:
-                msg = "Could not find 'webapi_token' in browser page content."
+                msg = (
+                    "Could not find 'webapi_token' in browser page content, nor a usable "
+                    f"'{STEAM_LOGIN_COOKIE}' cookie."
+                )
                 raise ValueError(msg)
 
             extracted = match.group(1).strip()
