@@ -76,7 +76,7 @@ emoji==2.16.0
     # via discord-py-interactions
 fastapi==0.141.1
     # via familybot
-filelock==4.2.4
+filelock==4.3.0
     # via
     #   familybot
     #   python-discovery
