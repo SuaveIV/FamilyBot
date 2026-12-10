@@ -76,7 +76,7 @@ emoji==2.16.0
     # via discord-py-interactions
 fastapi==0.141.1
     # via familybot
-filelock==4.2.4
+filelock==4.4.2
     # via
     #   familybot
     #   python-discovery
@@ -133,6 +133,12 @@ mccabe==0.7.0
     # via pylint
 mdurl==0.1.2
     # via markdown-it-py
+meteorjson==3.13.0
+    # via
+    #   familybot
+    #   meteorjson-orjson
+meteorjson-orjson==0.1.0
+    # via meteorjson
 multidict==7.1.0
     # via
     #   aiohttp
@@ -144,10 +150,6 @@ mypy-extensions==1.1.0
 nodeenv==1.11.0
     # via pre-commit
 numpy==2.5.4
-    # via
-    #   camoufox
-    #   fpgen
-orjson==3.13.0
     # via
     #   camoufox
     #   fpgen

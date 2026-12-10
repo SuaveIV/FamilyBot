@@ -17,9 +17,20 @@ dependencies = [
   "coloredlogs~=15.0.1",
   "discord-py-interactions~=5.15.0",
   "fastapi~=0.141.1",
-  "filelock>=3.20.1",
+  # filelock 4.2.4 carries 30 advisories around lock/sentinel handling, all fixed
+  # in 4.3.0. The lock is already on the 4.x line, so this floor is semver-safe.
+  "filelock>=4.3.0",
   "httpx~=0.28.1",
   "jinja2~=3.1.6",
+  # orjson has unpatched critical vulnerabilities (CVE-2026-111182, CVE-2026-111186,
+  # CVE-2026-111189, CVE-2026-120505, CVE-2026-120506): arbitrary code execution when
+  # serializing untrusted data, plus a persistent cache-poisoning bug in loads() that can
+  # rewrite parsed payloads. There is no patched upstream release and the maintainer is
+  # unresponsive, so Trail of Bits published meteorjson, a drop-in fork that keeps the
+  # orjson 3.13.0 API. We never import orjson directly; it arrives via camoufox -> fpgen,
+  # so the [orjson] extra exists purely to shadow those imports. [tool.uv] below keeps
+  # upstream orjson out of the resolution entirely. Maintained until 2027-05-31.
+  "meteorjson[orjson]>=3.12,<4",
   # camoufox declares this ceiling itself; pinned explicitly so a future camoufox
   # release cannot pull a newer playwright under us (it imports playwright's
   # private driver, and each playwright minor may change Juggler). Note the
@@ -66,6 +77,13 @@ dev = [
 dev = [
   "tombi>=0.7.25",
 ]
+
+[tool.uv]
+# camoufox and its fpgen dependency both declare `orjson`, which has no patched upstream
+# release (see the meteorjson note in [project].dependencies). Excluding it here means uv
+# never downloads or installs upstream orjson even if a dependent asks for it; the meteorjson
+# [orjson] extra supplies the module that those `import orjson` statements resolve to.
+exclude-dependencies = ["orjson"]
 
 [tool.mypy]
 python_version = "3.13"
