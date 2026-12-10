@@ -43,6 +43,10 @@
 
 ### Fixed
 
+- **Dependencies (Security)**:
+    - Removed `orjson` from the dependency resolution. orjson has unpatched critical vulnerabilities (`CVE-2026-111182`, `CVE-2026-111186`, `CVE-2026-111189`, `CVE-2026-120505`, `CVE-2026-120506`) covering arbitrary code execution during serialization and forged results from `loads()`, with no patched upstream release. It reached us only transitively through `camoufox` and `fpgen`, so `meteorjson[orjson]` now provides the `orjson` module they import, and `[tool.uv] exclude-dependencies` keeps the real package out of the lock.
+    - Bumped `filelock` to `>=4.3.0`, resolving the 30 advisories in 4.2.4 and restoring a clean `uv audit`.
+    - Documented the swap, the verification steps and the **2027-05-31** fork sunset in `doc/SUPPLY_CHAIN_SECURITY.md`.
 - **Steam Token Renewal**:
     - Restored `token_sender`: Steam's December 2026 store change moved the `webapi_token` out of the `pointssummary/ajaxgetasyncconfig` response body and into a `steamLoginSecure` cookie set by the new `/login/settoken` redirect hop. Renewal now extracts the JWT from that cookie, keeping the page-body regex as a legacy fallback. See `doc/STEAM_TOKEN_HANDOFF_CHANGE.md`.
     - Applied the same cookie-first extraction to the Camoufox fallback so it no longer depends on page scraping.

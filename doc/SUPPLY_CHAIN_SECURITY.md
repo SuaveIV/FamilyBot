@@ -168,6 +168,64 @@ The date is automatically calculated from "7 days ago."
 4. **March 26**: uv audit and GitHub advisories updated
 5. **With 7-day buffer on March 31**: Cutoff is March 24; packages from March 24 and earlier are eligible for installation
 
+### 7. Excluding Vulnerable Transitive Dependencies (✅ Implemented)
+
+`uv audit` only helps when a fixed version exists. When a dependency has unpatched
+vulnerabilities and no upstream release will fix them, the remaining options are to remove the
+package from the resolution or replace it. Both mechanisms are in play for orjson.
+
+#### Why orjson is gone
+
+orjson has unpatched critical vulnerabilities disclosed on December 10, 2026
+(`CVE-2026-111182`, `CVE-2026-111186`, `CVE-2026-111189`, `CVE-2026-120505`,
+`CVE-2026-120506`): arbitrary code execution when serializing untrusted data, and a weak hash in
+a persistent key-value cache that lets `loads()` return forged payloads across deserialization
+calls. Every release back to at least 3.10.6 is affected, and the maintainer did not fix the
+reports, so do not downgrade as a workaround.
+
+FamilyBot never imports orjson. It arrives transitively through `camoufox` and `camoufox`'s own
+dependency `fpgen`, both of which call `orjson.loads` on their shipped data files. Since we do
+not control those imports, the fix is [meteorjson](https://github.com/trailofbits/meteorjson),
+the Trail of Bits fork that preserves the orjson 3.13.0 API.
+
+```toml
+# pyproject.toml
+dependencies = [
+  "meteorjson[orjson]>=3.12,<4",   # shadows camoufox/fpgen `import orjson`
+]
+
+[tool.uv]
+exclude-dependencies = ["orjson"]   # never resolve upstream orjson at all
+```
+
+The `[orjson]` extra installs `meteorjson-orjson`, which is what `import orjson` resolves to
+(`orjson is meteorjson`). `exclude-dependencies` stops uv from installing the real orjson even
+though camoufox and fpgen still declare it.
+
+Verify the swap holds after any dependency change:
+
+```bash
+uv lock --check
+grep -n '^name = "orjson"' uv.lock        # must print nothing
+uv run python -c "import orjson, meteorjson; assert orjson is meteorjson"
+uv audit
+```
+
+#### Sunset date: May 31, 2027
+
+meteorjson is a temporary fork with a six-month maintenance commitment. Before it lapses, one of
+these has to happen:
+
+1. `camoufox`/`fpgen` drop orjson for the standard library `json` or `pydantic_core`, which is
+   Trail of Bits' first recommendation. Then the dependency and the `[tool.uv]` exclusion can
+   both go.
+2. We retire `camoufox` itself. Token renewal no longer needs a browser, so the only remaining
+   use is `scripts/setup_browser.py`, which mints the Steam login profile. Replacing that flow
+   removes orjson, fpgen and playwright in one step.
+3. Keep the fork, but only if Trail of Bits extends maintenance.
+
+Date the check so it cannot be quietly forgotten.
+
 ## Defense-in-Depth Strategy
 
 | Layer | Protects Against | Implementation |
@@ -320,6 +378,6 @@ If you have questions about FamilyBot's security posture, file an issue on GitHu
 
 ---
 
-**Last updated:** August 25, 2026
+**Last updated:** December 10, 2026
 **Based on:** LiteLLM attack incident (March 24, 2026)
 **Maintained by:** FamilyBot maintainers
